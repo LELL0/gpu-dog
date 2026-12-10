@@ -11,7 +11,7 @@ const SMOOTHING = 0.35
 // smoothed with an exponential moving average, and that GPU's PCI vendor id
 // (used to color the character). Sleeping GPUs are never woken.
 export default async function* () {
-	const gpu = new GpuUsage()
+	const gpu = await GpuUsage.create()
 	await gpu.total() // prime residency baselines
 	let avg = null
 	while (true) {

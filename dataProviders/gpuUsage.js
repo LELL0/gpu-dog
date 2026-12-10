@@ -10,10 +10,17 @@
 // A GPU that is runtime-suspended is reported as 'off' and is never
 // touched, so polling does not wake a sleeping discrete GPU.
 // "Integrated" = the GPU on PCI bus 00; every other GPU counts as discrete.
+//
+// Every file access is asynchronous (GNOME Shell must not block on IO), so
+// GpuUsage is built with `await GpuUsage.create()`.
 import Gio from 'gi://Gio'
 import GLib from 'gi://GLib'
 
 Gio._promisify(Gio.File.prototype, 'load_contents_async')
+Gio._promisify(Gio.File.prototype, 'query_info_async')
+Gio._promisify(Gio.File.prototype, 'enumerate_children_async')
+Gio._promisify(Gio.FileEnumerator.prototype, 'next_files_async')
+Gio._promisify(Gio.FileEnumerator.prototype, 'close_async')
 Gio._promisify(Gio.Subprocess.prototype, 'communicate_utf8_async')
 
 const decoder = new TextDecoder('utf-8')
@@ -24,41 +31,48 @@ async function readText(path) {
 	return decoder.decode(bytes).trim()
 }
 
-function readSync(path) {
+// Like readText, but null instead of an error.
+async function tryReadText(path) {
 	try {
-		const [ok, bytes] = GLib.file_get_contents(path)
-		return ok ? decoder.decode(bytes).trim() : null
+		return await readText(path)
 	} catch (e) {
 		return null
 	}
 }
 
-function listDir(path) {
+async function listDir(path) {
 	const names = []
 	try {
-		const en = Gio.File.new_for_path(path).enumerate_children('standard::name', Gio.FileQueryInfoFlags.NONE, null)
-		let info
-		while ((info = en.next_file(null)) !== null)
-			names.push(info.get_name())
-		en.close(null)
+		const en = await Gio.File.new_for_path(path).enumerate_children_async(
+			'standard::name', Gio.FileQueryInfoFlags.NONE, GLib.PRIORITY_DEFAULT, null)
+		let infos
+		while ((infos = await en.next_files_async(16, GLib.PRIORITY_DEFAULT, null)).length > 0)
+			infos.forEach(info => names.push(info.get_name()))
+		await en.close_async(GLib.PRIORITY_DEFAULT, null)
 	} catch (e) { }
 	return names
 }
 
-function linkBase(path) {
+// Basename of a symlink's target ('' if it is not a link or cannot be read).
+async function linkBase(path) {
 	try {
-		return GLib.path_get_basename(GLib.file_read_link(path))
+		const info = await Gio.File.new_for_path(path).query_info_async(
+			'standard::symlink-target', Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS,
+			GLib.PRIORITY_DEFAULT, null)
+		const target = info.get_symlink_target()
+		return target ? GLib.path_get_basename(target) : ''
 	} catch (e) {
 		return ''
 	}
 }
 
-function driverName(dev) {
+async function exists(path) {
 	try {
-		const target = GLib.file_read_link(`${dev}/driver`)
-		return GLib.path_get_basename(target)
+		await Gio.File.new_for_path(path).query_info_async(
+			'standard::type', Gio.FileQueryInfoFlags.NONE, GLib.PRIORITY_DEFAULT, null)
+		return true
 	} catch (e) {
-		return null
+		return false
 	}
 }
 
@@ -66,6 +80,7 @@ class Gpu {
 	constructor(card, dev, pciAddr, vendor, driver) {
 		this.card = card
 		this.dev = dev
+		this.pciAddr = pciAddr
 		this.integrated = /^[0-9a-f]{4}:00:/.test(pciAddr)
 		this.vendor = vendor
 		this.driver = driver
@@ -74,26 +89,30 @@ class Gpu {
 		this.busy = false
 		this.last = null
 		this.lastTemp = null // degrees C, NVIDIA only (from the same nvidia-smi call)
+	}
 
-		if (vendor === '0x8086') {
+	// Finds the Intel idle-residency file. Returns this.
+	async init() {
+		if (this.vendor === '0x8086') {
 			for (const p of [
-				`/sys/class/drm/${card}/gt/gt0/rc6_residency_ms`, // i915
-				`/sys/class/drm/${card}/power/rc6_residency_ms`, // i915, older kernels
-				`${dev}/tile0/gt0/gtidle/idle_residency_ms`, // xe
+				`/sys/class/drm/${this.card}/gt/gt0/rc6_residency_ms`, // i915
+				`/sys/class/drm/${this.card}/power/rc6_residency_ms`, // i915, older kernels
+				`${this.dev}/tile0/gt0/gtidle/idle_residency_ms`, // xe
 			]) {
-				if (readSync(p) !== null) {
+				if (await tryReadText(p) !== null) {
 					this.residencyPath = p
 					break
 				}
 			}
 		}
+		return this
 	}
 
-	get supported() {
+	async isSupported() {
 		if (this.vendor === '0x8086')
 			return this.residencyPath !== null
 		if (this.vendor === '0x1002')
-			return readSync(`${this.dev}/gpu_busy_percent`) !== null || this.driver === 'amdgpu'
+			return await tryReadText(`${this.dev}/gpu_busy_percent`) !== null || this.driver === 'amdgpu'
 		if (this.vendor === '0x10de')
 			return GLib.find_program_in_path('nvidia-smi') !== null
 		return false
@@ -110,8 +129,7 @@ class Gpu {
 
 	// fraction 0..1, 'off', or null (no value yet / error)
 	async sample() {
-		if (!(await this.isAwake()) ||
-			!Gio.File.new_for_path(`${this.dev}/driver`).query_exists(null)) {
+		if (!(await this.isAwake()) || !(await exists(`${this.dev}/driver`))) {
 			this.lastTemp = null
 			return 'off'
 		}
@@ -158,7 +176,7 @@ class Gpu {
 	}
 
 	pciBusId() {
-		return linkBase(this.dev)
+		return this.pciAddr
 	}
 }
 
@@ -169,17 +187,24 @@ function clamp(v) {
 export class GpuUsage {
 	constructor() {
 		this.gpus = []
-		for (const card of listDir('/sys/class/drm')) {
+	}
+
+	// Finds the GPUs this machine has and can report on.
+	static async create() {
+		const usage = new GpuUsage()
+		for (const card of await listDir('/sys/class/drm')) {
 			if (!/^card\d+$/.test(card))
 				continue
 			const dev = `/sys/class/drm/${card}/device`
-			const vendor = readSync(`${dev}/vendor`)
+			const vendor = await tryReadText(`${dev}/vendor`)
 			if (!vendor)
 				continue
-			const gpu = new Gpu(card, dev, linkBase(dev), vendor, driverName(dev))
-			if (gpu.supported)
-				this.gpus.push(gpu)
+			const driver = await linkBase(`${dev}/driver`) || null
+			const gpu = await new Gpu(card, dev, await linkBase(dev), vendor, driver).init()
+			if (await gpu.isSupported())
+				usage.gpus.push(gpu)
 		}
+		return usage
 	}
 
 	get hasIgpu() { return this.gpus.some(g => g.integrated) }

@@ -4,7 +4,7 @@ import Gdk from 'gi://Gdk'
 import Gtk from 'gi://Gtk'
 import { ExtensionPreferences, gettext as _ } from 'resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js'
 import { SettingsSchemaKeys } from './constants.js'
-import { resolveColor } from './utils.js'
+import { detectAutoColor, resolveColor } from './utils.js'
 
 
 Gio._promisify(Gtk.UriLauncher.prototype, 'launch', 'launch_finish')
@@ -76,6 +76,7 @@ export default class GpuDogPreferences extends ExtensionPreferences {
 				colorButton.set_rgba(rgba)
 		}
 		loadColor()
+		detectAutoColor().then(loadColor)
 		const colorChangedId = this.#settings.connect(`changed::${SettingsSchemaKeys.COLOR}`, loadColor)
 		this.#window.connect('close-request', () => this.#settings?.disconnect(colorChangedId))
 		colorAuto.connect('notify::active', () => {

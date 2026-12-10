@@ -14,6 +14,13 @@ export const characterSpriteDirs = {
 	dog: 'dog',
 }
 
+// Frames per sprite folder and state (sprite-0 .. sprite-N-1), listed here so
+// the shell never has to probe the disk for them.
+export const spriteFrameCounts = {
+	runcat: { active: 5, idle: 1 },
+	dog: { active: 5, idle: 8 },
+}
+
 export const SettingsSchemaKeys = {
 	IDLE_THRESHOLD: 'idle-threshold',
 	DISPLAYING_ITEMS: 'displaying-items',

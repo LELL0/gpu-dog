@@ -10,7 +10,7 @@ import { PopupSeparatorMenuItem } from 'resource:///org/gnome/shell/ui/popupMenu
 import { gettext as _ } from 'resource:///org/gnome/shell/extensions/extension.js'
 import { LOG_PREFIX, SYSTEM_MONITOR_COMMAND, displayingItemNickToValue, SettingsSchemaKeys, ReactiveProperties } from './constants.js'
 import { IDLE_ANIMATION_CYCLE_DURATION_MS, getAnimationCycleDurationMs, createAnimationTicker } from './math.js'
-import { formatNumber, getSpritesPack, resolveColor } from './utils.js'
+import { detectAutoColor, formatNumber, getSpritesPack, resolveColor } from './utils.js'
 import createCpuGenerator, { MAX_CPU_UTILIZATION } from './dataProviders/gpu.js'
 
 
@@ -75,6 +75,8 @@ export default class GpuDogIndicator extends PanelMenu.Button {
 
 		const refresh = () => {
 			cpuDataProvider.next().then(({ value }) => {
+				if (this.refreshDataTimeoutId === null)
+					return // destroyed while the sample was being read
 				this.cpuUsage = value.usage
 				if (value.vendor !== this.gpuVendor) {
 					this.gpuVendor = value.vendor
@@ -113,6 +115,8 @@ export default class GpuDogIndicator extends PanelMenu.Button {
 		this.bind_property_full(ReactiveProperties.DISPLAYING_ITEMS, icon, 'visible', GObject.BindingFlags.SYNC_CREATE, (_, { character }) => [true, character], null)
 		this.icon = icon
 		this.applyColor()
+		// The auto color needs the GPU vendors, read without blocking the shell.
+		detectAutoColor().then(() => this.applyColor())
 		box.add_child(icon)
 		box.add_child(label)
 		this.add_child(box)
@@ -239,6 +243,8 @@ export default class GpuDogIndicator extends PanelMenu.Button {
 
 	destroy() {
 		GLib.source_remove(this.refreshDataTimeoutId)
+		this.refreshDataTimeoutId = null
+		this.icon = null
 		this.settings.disconnect(this.displayingItemsHandlerId)
 		this.settings.disconnect(this.colorHandlerId)
 		this.settings.disconnect(this.characterHandlerId)

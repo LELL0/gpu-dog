@@ -1,31 +1,19 @@
 import Gio from 'gi://Gio'
-import { LOG_PREFIX, characterSpriteDirs } from './constants.js'
+import GLib from 'gi://GLib'
+import { LOG_PREFIX, characterSpriteDirs, spriteFrameCounts } from './constants.js'
 
 
 export const getSpritesPack = (root, character = 'dog') => {
 	const dir = characterSpriteDirs[character] ?? characterSpriteDirs.cat
 
 	const loadState = (state) => {
-		const sprites = []
-		let i = 0
-
-		while (true) {
-			const path = `${root}/resources/icons/${dir}/${state}/sprite-${i}-symbolic.svg`
-
-			if (!Gio.file_new_for_path(path).query_exists(null)) {
-				break
-			}
-
-			sprites.push(Gio.icon_new_for_string(path))
-			i++
-		}
-
-		if (sprites.length === 0) {
+		const count = spriteFrameCounts[dir]?.[state] ?? 0
+		if (count === 0) {
 			console.error(`${LOG_PREFIX}: no sprites found for "${dir}/${state}"`)
 		}
 
-
-		return sprites
+		return Array.from({ length: count }, (_, i) =>
+			Gio.icon_new_for_string(`${root}/resources/icons/${dir}/${state}/sprite-${i}-symbolic.svg`))
 	}
 
 	return {
@@ -50,37 +38,51 @@ const VENDOR_COLORS = [
 ]
 export const FALLBACK_COLOR = '#76b900'
 
+Gio._promisify(Gio.File.prototype, 'load_contents_async')
+Gio._promisify(Gio.File.prototype, 'enumerate_children_async')
+Gio._promisify(Gio.FileEnumerator.prototype, 'next_files_async')
+Gio._promisify(Gio.FileEnumerator.prototype, 'close_async')
+
 let detectedColor = null
+let detecting = null
 
-// Color used while the `color` setting is empty (auto). Reads only the PCI
-// vendor id from sysfs, which never wakes a runtime-suspended GPU.
-export const getAutoColor = () => {
-	if (detectedColor !== null)
-		return detectedColor
-
-	const vendors = new Set()
-	try {
-		const en = Gio.File.new_for_path('/sys/class/drm').enumerate_children('standard::name', Gio.FileQueryInfoFlags.NONE, null)
-		let info
-		while ((info = en.next_file(null)) !== null) {
-			const name = info.get_name()
-			if (!/^card\d+$/.test(name))
-				continue
-			try {
-				const [, bytes] = Gio.File.new_for_path(`/sys/class/drm/${name}/device/vendor`).load_contents(null)
-				vendors.add(new TextDecoder().decode(bytes).trim().toLowerCase())
-			} catch {
-				// card without a PCI vendor file
+// Looks up the system's preferred brand color once, asynchronously, from the
+// PCI vendor ids in sysfs (which never wakes a runtime-suspended GPU).
+export const detectAutoColor = () => {
+	detecting ??= (async () => {
+		const vendors = new Set()
+		try {
+			const drm = Gio.File.new_for_path('/sys/class/drm')
+			const en = await drm.enumerate_children_async('standard::name',
+				Gio.FileQueryInfoFlags.NONE, GLib.PRIORITY_DEFAULT, null)
+			let infos
+			while ((infos = await en.next_files_async(16, GLib.PRIORITY_DEFAULT, null)).length > 0) {
+				for (const info of infos) {
+					const name = info.get_name()
+					if (!/^card\d+$/.test(name))
+						continue
+					try {
+						const [bytes] = await Gio.File.new_for_path(`/sys/class/drm/${name}/device/vendor`)
+							.load_contents_async(null)
+						vendors.add(new TextDecoder().decode(bytes).trim().toLowerCase())
+					} catch {
+						// card without a PCI vendor file
+					}
+				}
 			}
+			await en.close_async(GLib.PRIORITY_DEFAULT, null)
+		} catch (e) {
+			console.error(`${LOG_PREFIX}: GPU vendor detection failed: ${e}`)
 		}
-		en.close(null)
-	} catch (e) {
-		console.error(`${LOG_PREFIX}: GPU vendor detection failed: ${e}`)
-	}
-
-	detectedColor = VENDOR_COLORS.find(([id]) => vendors.has(id))?.[1] ?? FALLBACK_COLOR
-	return detectedColor
+		detectedColor = VENDOR_COLORS.find(([id]) => vendors.has(id))?.[1] ?? FALLBACK_COLOR
+		return detectedColor
+	})()
+	return detecting
 }
+
+// Color used while the `color` setting is empty (auto): the detected one, or
+// the fallback until detectAutoColor() has finished.
+export const getAutoColor = () => detectedColor ?? FALLBACK_COLOR
 
 // Brand color of one PCI vendor id, or null when the vendor is unknown.
 export const getVendorColor = vendor => VENDOR_COLORS.find(([id]) => id === vendor)?.[1] ?? null
