@@ -16,7 +16,12 @@ The dog follows the busiest GPU and, unless a fixed color is set, takes that GPU
 brand color (NVIDIA green, AMD red, Intel blue), so on hybrid laptops you can see
 which GPU it is showing. On a tie the integrated GPU wins. A GPU whose
 `power/runtime_status` is not `active` is skipped and counted as idle, so polling
-never wakes a sleeping discrete GPU.
+never wakes a sleeping discrete GPU. `nvidia-smi` runs at most every 2.5 s, and a run
+that hangs for 5 s is killed.
+
+The character stands still (one frame, no panel repaints) while the label reads 0 %,
+unless the speed is inverted, and while Power Bank mode is on
+(`/var/lib/powerbank-mode/active` exists; checked with each 3 s sample).
 
 ## Install from source
 

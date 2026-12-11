@@ -9,6 +9,9 @@
 //
 // A GPU that is runtime-suspended is reported as 'off' and is never
 // touched, so polling does not wake a sleeping discrete GPU.
+// nvidia-smi runs at most once every NVIDIA_MIN_INTERVAL_MS per GPU (calls in
+// between get the last value) and a run that hangs is killed after
+// NVIDIA_TIMEOUT_MS, so the reading cannot freeze.
 // "Integrated" = the GPU on PCI bus 00; every other GPU counts as discrete.
 //
 // Every file access is asynchronous (GNOME Shell must not block on IO), so
@@ -25,6 +28,13 @@ Gio._promisify(Gio.Subprocess.prototype, 'communicate_utf8_async')
 
 const decoder = new TextDecoder('utf-8')
 const MIN_SAMPLE_MS = 500
+// 2.5 s: GPU Dog's 3 s timer is never throttled; Vitals at a 1 s update-time
+// starts nvidia-smi every 3 s instead of every second.
+const NVIDIA_MIN_INTERVAL_MS = 2500
+const NVIDIA_TIMEOUT_MS = 5000
+// After a run had to be killed, wait this long before the next one, so runs
+// stuck in a wedged driver do not pile up.
+const NVIDIA_RETRY_AFTER_TIMEOUT_MS = 30000
 
 async function readText(path) {
 	const [bytes] = await Gio.File.new_for_path(path).load_contents_async(null)
@@ -89,6 +99,7 @@ class Gpu {
 		this.busy = false
 		this.last = null
 		this.lastTemp = null // degrees C, NVIDIA only (from the same nvidia-smi call)
+		this.nextNvidiaMs = 0 // monotonic ms before which nvidia-smi is not run again
 	}
 
 	// Finds the Intel idle-residency file. Returns this.
@@ -130,6 +141,7 @@ class Gpu {
 	// fraction 0..1, 'off', or null (no value yet / error)
 	async sample() {
 		if (!(await this.isAwake()) || !(await exists(`${this.dev}/driver`))) {
+			this.last = null // no stale value once the GPU wakes up again
 			this.lastTemp = null
 			return 'off'
 		}
@@ -157,21 +169,42 @@ class Gpu {
 		return this.last
 	}
 
+	// Only called while the GPU is awake (see sample()), so nvidia-smi never
+	// wakes a suspended card.
 	async _sampleNvidia() {
-		if (this.busy)
+		const nowMs = GLib.get_monotonic_time() / 1000
+		if (this.busy || nowMs < this.nextNvidiaMs)
 			return this.last
 		this.busy = true
+		this.nextNvidiaMs = nowMs + NVIDIA_MIN_INTERVAL_MS
+		const cancellable = new Gio.Cancellable()
+		let timeoutId = 0
 		try {
 			const proc = Gio.Subprocess.new(
 				['nvidia-smi', `--id=${this.pciBusId()}`, '--query-gpu=utilization.gpu,temperature.gpu', '--format=csv,noheader,nounits'],
 				Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_SILENCE)
-			const [out] = await proc.communicate_utf8_async(null, null)
-			const [util, temp] = out.split(',').map(x => parseFloat(x))
+			timeoutId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, NVIDIA_TIMEOUT_MS, () => {
+				// hung: kill it, report no value, allow a new run after a pause
+				timeoutId = 0
+				this.busy = false
+				this.last = null
+				this.lastTemp = null
+				this.nextNvidiaMs = GLib.get_monotonic_time() / 1000 + NVIDIA_RETRY_AFTER_TIMEOUT_MS
+				cancellable.cancel()
+				proc.force_exit()
+				return GLib.SOURCE_REMOVE
+			})
+			const [out] = await proc.communicate_utf8_async(null, cancellable)
+			const [util, temp] = (out ?? '').split(',').map(x => parseFloat(x))
 			this.last = Number.isFinite(util) ? clamp(util / 100) : null
 			this.lastTemp = Number.isFinite(temp) ? temp : null
 			return this.last
 		} finally {
-			this.busy = false
+			if (timeoutId)
+				GLib.source_remove(timeoutId)
+			// after a timeout the flag was already cleared, maybe for a newer run
+			if (!cancellable.is_cancelled())
+				this.busy = false
 		}
 	}
 

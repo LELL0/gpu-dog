@@ -8,11 +8,13 @@ import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js'
 import { trySpawnCommandLine } from 'resource:///org/gnome/shell/misc/util.js'
 import { PopupSeparatorMenuItem } from 'resource:///org/gnome/shell/ui/popupMenu.js'
 import { gettext as _ } from 'resource:///org/gnome/shell/extensions/extension.js'
-import { LOG_PREFIX, SYSTEM_MONITOR_COMMAND, displayingItemNickToValue, SettingsSchemaKeys, ReactiveProperties } from './constants.js'
+import { LOG_PREFIX, SYSTEM_MONITOR_COMMAND, POWER_BANK_MARKER, displayingItemNickToValue, SettingsSchemaKeys, ReactiveProperties } from './constants.js'
 import { IDLE_ANIMATION_CYCLE_DURATION_MS, getAnimationCycleDurationMs, createAnimationTicker } from './math.js'
 import { detectAutoColor, formatNumber, getSpritesPack, resolveColor } from './utils.js'
 import createCpuGenerator, { MAX_CPU_UTILIZATION } from './dataProviders/gpu.js'
 
+// The label shows whole percent: usage below this reads as 0 %.
+const ZERO_USAGE = 0.005
 
 export default class GpuDogIndicator extends PanelMenu.Button {
 	static {
@@ -39,6 +41,7 @@ export default class GpuDogIndicator extends PanelMenu.Button {
 	updateAnimationState = null
 	icon
 	gpuVendor = null
+	isPowerBankActive = false
 
 	constructor(extension) {
 		super(0.5, 'GpuDog', false)
@@ -83,12 +86,36 @@ export default class GpuDogIndicator extends PanelMenu.Button {
 					this.applyColor()
 				}
 			}, e => console.error(`${LOG_PREFIX}: ${e}`))
+			this.checkPowerBank()
 
 			return GLib.SOURCE_CONTINUE
 		}
 
 		this.refreshDataTimeoutId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 3_000, refresh)
 		refresh()
+	}
+
+	// Power Bank mode is read with the 3 s data refresh, asynchronously, never
+	// per animation frame.
+	checkPowerBank() {
+		Gio.File.new_for_path(POWER_BANK_MARKER).query_info_async('standard::type',
+			Gio.FileQueryInfoFlags.NONE, GLib.PRIORITY_LOW, null, (file, res) => {
+				let active
+				try {
+					file.query_info_finish(res)
+					active = true
+				}
+				catch (e) {
+					active = false
+				}
+
+				if (this.refreshDataTimeoutId === null)
+					return // destroyed meanwhile
+				if (active !== this.isPowerBankActive) {
+					this.isPowerBankActive = active
+					this.updateAnimationState?.()
+				}
+			})
 	}
 
 	initUi() {
@@ -179,7 +206,12 @@ export default class GpuDogIndicator extends PanelMenu.Button {
 				: getAnimationCycleDurationMs(utilization)
 			ticker.setTargetDuration(durationMs, immediate || stateChanged)
 
-			const shouldAnimate = this.displayingItems.character && this.frames.length > 1
+			// A still frame, so the panel is not repainted for the character, while
+			// Power Bank mode is on and at 0 % (unless the speed is inverted, where
+			// 0 % is the fastest pace).
+			const isFrozen = this.isPowerBankActive ||
+				(!this.isSpeedInverted && this.cpuUsage < ZERO_USAGE)
+			const shouldAnimate = this.displayingItems.character && this.frames.length > 1 && !isFrozen
 			const shouldRestart = immediate || stateChanged || this.animationTimeoutId === null
 
 			if (!shouldAnimate) {
