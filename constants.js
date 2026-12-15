@@ -2,9 +2,6 @@ export const LOG_PREFIX = 'GpuDogExtension'
 
 export const SYSTEM_MONITOR_COMMAND = 'gnome-system-monitor -r'
 
-// Present while Power Bank mode is on (powerbank-mode); the character then stands still.
-export const POWER_BANK_MARKER = '/var/lib/powerbank-mode/active'
-
 export const displayingItemNickToValue = {
 	'character-and-percentage': { character: true, percentage: true },
 	'percentage-only': { character: false, percentage: true },

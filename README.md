@@ -19,9 +19,8 @@ which GPU it is showing. On a tie the integrated GPU wins. A GPU whose
 never wakes a sleeping discrete GPU. `nvidia-smi` runs at most every 2.5 s, and a run
 that hangs for 5 s is killed.
 
-The character stands still (one frame, no panel repaints) while the label reads 0 %,
-unless the speed is inverted, and while Power Bank mode is on
-(`/var/lib/powerbank-mode/active` exists; checked with each 3 s sample).
+The character always moves: it sleeps (slow idle frames) below the idle threshold and
+runs above it, also at 0 % and in Power Bank mode.
 
 ## Install from source
 
