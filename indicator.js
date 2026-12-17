@@ -250,6 +250,12 @@ export default class GpuDogIndicator extends PanelMenu.Button {
 		}
 		this.stopAnimation()
 		this.icon = null
+		// Gio.Settings.bind() holds on to this object until it is finalized: without an unbind,
+		// a setting changed after a lock or a disable writes to the disposed wrapper
+		// ("Wrapper for GObject ... was disposed, cannot set property idleThreshold").
+		for (const prop of [ReactiveProperties.IS_SPEED_INVERTED, ReactiveProperties.IDLE_THRESHOLD,
+			ReactiveProperties.IS_ANIMATION_SMOOTHING_ENABLED])
+			Gio.Settings.unbind(this, prop)
 		this.settings.disconnect(this.displayingItemsHandlerId)
 		this.settings.disconnect(this.colorHandlerId)
 		this.settings.disconnect(this.characterHandlerId)
