@@ -32,6 +32,18 @@ gnome-extensions install --force ../gpu-dog@lell0.github.io.shell-extension.zip
 
 Log out and back in (Wayland), then enable "GPU Dog".
 
+## Tests
+
+- `tests/run-provider-tests.sh`: the GPU data provider, the animation math and the colors under
+  gjs, against a fake `/sys/class/drm` (Intel i915, NVIDIA, AMD) and a fake `nvidia-smi` that can
+  hang: sleeping GPUs never polled, `nvidia-smi` rate limit and 5 s kill, busiest-GPU choice.
+- `tests/run-extension-tests.sh`: the extension in a headless GNOME Shell (about 2 min) with a
+  fake AMD card whose load the probe sets: the character keeps moving at 0 % and with Power Bank
+  mode on, runs faster under load, settings (display, invert, threshold, color, character), menu,
+  a screen-lock cycle and enable/disable cycles, and nothing touches a destroyed indicator. The
+  test shell gets its own `XDG_*` dirs (runtime dir included) and no logind session, so the real
+  desktop and its settings are never touched.
+
 ## License
 
 GPL-3.0-or-later. Sprites and original code © Sergei Kolesnikov and contributors.

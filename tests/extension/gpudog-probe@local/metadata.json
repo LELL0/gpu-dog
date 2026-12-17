@@ -1,0 +1,1 @@
+{"uuid": "gpudog-probe@local", "name": "gpudog-probe", "description": "headless test driver for GPU Dog", "shell-version": ["48"], "session-modes": ["unlock-dialog", "user"]}
